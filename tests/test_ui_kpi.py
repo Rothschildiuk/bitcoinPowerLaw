@@ -14,6 +14,7 @@ from ui.kpi import (
     filter_sigma_band_history_percent_range,
     format_fair_value_label,
     format_sigma_band_history_percent_range,
+    resolve_historical_kpi_inputs,
     resolve_sigma_band_history_percent_range,
     _render_sigma_band_chart,
     _resolve_display_conversion_rate,
@@ -285,6 +286,34 @@ class TestUIKpi(unittest.TestCase):
             rendered["html"],
         )
         self.assertIn(f"title='{SIGMA_PERCENTILE_NOTE}'", rendered["html"])
+
+    def test_resolve_historical_kpi_inputs_uses_the_latest_historical_fit(self):
+        df_display = pd.DataFrame(
+            {"LogClose": [1.0, 1.5], "Fair": [1.0, 1.0], "FairDisplay": [1.0, 1.0], "Res": 0.0}
+        )
+        offsets = np.array([[np.nan, -0.4], [np.nan, -0.2], [np.nan, 0.2], [np.nan, 0.4]])
+
+        kpi_df, intercept, slope, latest_offsets = resolve_historical_kpi_inputs(
+            df_display, [np.nan, -1.0], [np.nan, 3.0], [np.nan, 1.7], offsets
+        )
+
+        self.assertEqual((intercept, slope), (-1.0, 3.0))
+        self.assertEqual(latest_offsets, (-0.4, -0.2, 0.2, 0.4))
+        self.assertAlmostEqual(kpi_df["Fair"].iloc[-1], 10.0**1.7)
+        self.assertAlmostEqual(
+            calculate_current_powerlaw_sigma_level(kpi_df, *latest_offsets), -1.0
+        )
+        self.assertEqual(df_display["Fair"].iloc[-1], 1.0)
+
+    def test_resolve_historical_kpi_inputs_needs_a_finite_latest_fit(self):
+        df_display = pd.DataFrame({"LogClose": [1.0]})
+
+        self.assertIsNone(
+            resolve_historical_kpi_inputs(
+                df_display, [np.nan], [np.nan], [np.nan], np.full((4, 1), np.nan)
+            )
+        )
+        self.assertIsNone(resolve_historical_kpi_inputs(df_display, [], [], [], np.empty((4, 0))))
 
     def test_sigma_percentile_note_names_the_gaussian_percentiles(self):
         self.assertIn("2.3% / 15.9% / 84.1% / 97.7%", SIGMA_PERCENTILE_NOTE)

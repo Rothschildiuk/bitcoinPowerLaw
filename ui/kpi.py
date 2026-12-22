@@ -522,6 +522,41 @@ def _render_sigma_band_chart(
     )
 
 
+def resolve_historical_kpi_inputs(
+    df_display,
+    historical_intercepts,
+    historical_slopes,
+    historical_fair_log,
+    historical_sigma_offsets,
+):
+    """Latest historical fit in the shape the KPI cards take, or None when there is none.
+
+    Returns (frame, intercept, slope, sigma offsets) so the cards describe the same model
+    the Historical chart draws instead of the classic one.
+    """
+    row_count = len(df_display)
+    intercepts = np.asarray(historical_intercepts, dtype=float)
+    slopes = np.asarray(historical_slopes, dtype=float)
+    fair_log = np.asarray(historical_fair_log, dtype=float)
+    offsets = np.asarray(historical_sigma_offsets, dtype=float)
+    if (
+        row_count == 0
+        or any(values.shape != (row_count,) for values in (intercepts, slopes, fair_log))
+        or offsets.shape != (4, row_count)
+        or not np.all(np.isfinite([intercepts[-1], slopes[-1], fair_log[-1], *offsets[:, -1]]))
+    ):
+        return None
+
+    fair, _, _ = evaluate_powerlaw_values(fair_log, 0.0, 1.0)
+    kpi_df = df_display.assign(
+        Fair=fair,
+        FairDisplay=fair,
+        Res=np.asarray(df_display["LogClose"], dtype=float) - fair_log,
+    )
+    latest_offsets = tuple(float(value) for value in offsets[:, -1])
+    return kpi_df, float(intercepts[-1]), float(slopes[-1]), latest_offsets
+
+
 def render_model_kpis(
     df_display,
     a_active,

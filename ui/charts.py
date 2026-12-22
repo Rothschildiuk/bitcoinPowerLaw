@@ -28,6 +28,7 @@ MAIN_CHART_HEIGHT_MOBILE = 430
 # starts touching it; the log time axis packs recent years together, so the labels are
 # thinned by spacing rather than by count.
 MOBILE_TICK_LABEL_MIN_SPACING = 0.07
+DESKTOP_TICK_LABEL_MIN_SPACING = 0.055
 OPTIONAL_SIGMA_LEVELS = (-1.5, -0.5, 0.5, 1.5)
 SEGMENTED_SIGMA_STEP = 0.5
 SEGMENTED_SIGMA_HALF_STEP = SEGMENTED_SIGMA_STEP / 2.0
@@ -246,6 +247,20 @@ def _resolve_trace_sample_indices(values_length, max_points=MAX_RENDERED_MODEL_P
     if sample_indices[-1] != values_length - 1:
         sample_indices = np.append(sample_indices, values_length - 1)
     return sample_indices
+
+
+def _join_history_and_extension_x(history_x, extension_x, is_log_time):
+    """X values for one line running from history into the model horizon.
+
+    Two traces meeting at today would both be listed in the unified hover near the join.
+    Dates go through DatetimeIndex: the two sources differ in dtype, and a mixed array makes
+    Plotly drop part of the line.
+    """
+    if is_log_time:
+        return np.concatenate(
+            [np.asarray(history_x, dtype=float), np.asarray(extension_x, dtype=float)]
+        )
+    return pd.DatetimeIndex(history_x).append(pd.DatetimeIndex(extension_x))
 
 
 def _sample_trace_values(values, sample_indices):
@@ -645,6 +660,20 @@ def render_powerlaw_oscillator_chart(
         close_values[valid_reference] / reference_fair[valid_reference]
     )
 
+    if is_log_time:
+        # Daily invisible trace that heads the unified hover with the date, as on the main chart.
+        fig.add_trace(
+            go.Scatter(
+                x=plot_x_model,
+                y=np.ones(len(plot_x_model), dtype=float),
+                mode="lines",
+                line=dict(color="rgba(0,0,0,0)", width=0.1),
+                name="",
+                showlegend=False,
+                customdata=m_dates_str,
+                hovertemplate="<b>📅 %{customdata}</b><extra></extra>",
+            )
+        )
     fig.add_trace(
         go.Scatter(
             x=plot_x_main,
@@ -652,17 +681,16 @@ def render_powerlaw_oscillator_chart(
             mode="lines",
             name=f"{target_series_name} oscillator",
             line=dict(color=pl_btc_color, width=1.5),
-            customdata=np.column_stack([df_display.index.strftime("%d.%m.%Y"), sigma_hover]),
+            customdata=sigma_hover,
             hovertemplate=(
-                f"<b>{target_series_name} / Power Law</b>: %{{y:,.3f}}×%{{customdata[1]}}"
-                "<br>%{customdata[0]}<extra></extra>"
+                f"<b>{target_series_name} / Power Law</b>: %{{y:,.3f}}×%{{customdata}}"
+                "<extra></extra>"
             ),
         )
     )
 
     model_indices = _resolve_trace_sample_indices(len(plot_x_model))
     model_x = _sample_trace_values(plot_x_model, model_indices)
-    model_dates_hover = _sample_trace_values(m_dates_str, model_indices)
     fig.add_trace(
         go.Scatter(
             x=model_x,
@@ -670,8 +698,7 @@ def render_powerlaw_oscillator_chart(
             mode="lines",
             name=model_name,
             line=dict(color="#f0b90b", width=2.0),
-            customdata=model_dates_hover,
-            hovertemplate=(f"<b>{model_name}</b>: %{{y:,.3f}}×" "<br>%{customdata}<extra></extra>"),
+            hovertemplate=f"<b>{model_name}</b>: %{{y:,.3f}}×<extra></extra>",
         )
     )
 
@@ -693,18 +720,24 @@ def render_powerlaw_oscillator_chart(
                 (0, "-2σ", "#ea3d2f", "historical_sigma_2"),
             )
             extension_mask = np.asarray(
-                pd.to_datetime(m_dates) >= pd.Timestamp(df_display.index[-1])
+                pd.to_datetime(m_dates) > pd.Timestamp(df_display.index[-1])
             )
             extension_indices = np.flatnonzero(extension_mask)
             extension_indices = extension_indices[
                 _resolve_trace_sample_indices(len(extension_indices))
             ]
+            sigma_x = _join_history_and_extension_x(
+                plot_x_main, np.asarray(plot_x_model)[extension_indices], is_log_time
+            )
             for offset_index, label, color, legendgroup in styles:
                 sigma_values = np.power(10.0, historical_offsets[offset_index])
+                sigma_values = np.append(
+                    sigma_values, np.full(len(extension_indices), sigma_values[-1])
+                )
                 sigma_candidates.append(sigma_values)
                 fig.add_trace(
                     go.Scatter(
-                        x=plot_x_main,
+                        x=sigma_x,
                         y=sigma_values,
                         mode="lines",
                         name=f"Historical {label}",
@@ -714,22 +747,6 @@ def render_powerlaw_oscillator_chart(
                         hovertemplate=f"<b>Historical {label}</b>: %{{y:,.3f}}×<extra></extra>",
                     )
                 )
-                if len(extension_indices):
-                    latest_value = sigma_values[-1]
-                    extension_values = np.full(len(extension_indices), latest_value)
-                    sigma_candidates.append(extension_values)
-                    fig.add_trace(
-                        go.Scatter(
-                            x=np.asarray(plot_x_model)[extension_indices],
-                            y=extension_values,
-                            mode="lines",
-                            name=f"Historical {label}",
-                            legendgroup=legendgroup,
-                            line=dict(color=color, width=1.2, dash="dot"),
-                            showlegend=False,
-                            hoverinfo="skip",
-                        )
-                    )
     else:
         for offset, label, color, legendgroup in (
             (p97_5, "+2σ", "#ea3d2f", "sigma_abs_2"),
@@ -783,7 +800,9 @@ def render_powerlaw_oscillator_chart(
             current_gen_date,
             view_max,
             m_dates,
-            min_label_spacing=MOBILE_TICK_LABEL_MIN_SPACING if is_mobile else 0.0,
+            min_label_spacing=(
+                MOBILE_TICK_LABEL_MIN_SPACING if is_mobile else DESKTOP_TICK_LABEL_MIN_SPACING
+            ),
         )
         fig.update_xaxes(
             type="log",
@@ -792,6 +811,7 @@ def render_powerlaw_oscillator_chart(
             range=x_range,
             gridcolor=pl_grid_color,
             tickfont=tick_font,
+            unifiedhovertitle=dict(text=" "),
         )
     else:
         fig.update_xaxes(
@@ -1079,11 +1099,6 @@ def render_main_model_chart(
             if historical_fair_values.shape == df_display["CloseDisplay"].shape and np.any(
                 np.isfinite(historical_fair_values)
             ):
-                historical_fair_display, _, _ = evaluate_powerlaw_values(
-                    historical_fair_values,
-                    0.0,
-                    1.0,
-                )
                 historical_powerlaw_available = True
                 latest_fit_index = len(historical_fair_values) - 1
                 latest_fit_available = (
@@ -1092,22 +1107,28 @@ def render_main_model_chart(
                     and np.isfinite(historical_intercepts[latest_fit_index])
                     and np.isfinite(historical_slopes[latest_fit_index])
                 )
-                # The historical traces already contain the last observed date.
-                # Starting the extension on that same date makes Plotly's unified
-                # hover render every model value twice at the join.
                 extension_mask = np.asarray(
                     pd.to_datetime(m_dates) > pd.Timestamp(df_display.index[-1])
                 )
-                has_historical_extension = latest_fit_available and np.any(extension_mask)
-                if has_historical_extension:
-                    extension_log = historical_intercepts[latest_fit_index] + historical_slopes[
-                        latest_fit_index
-                    ] * np.asarray(m_log_d, dtype=float)
-                    extension_fair, _, _ = evaluate_powerlaw_values(extension_log, 0.0, 1.0)
-                    extension_indices = np.flatnonzero(extension_mask)
-                    sampled_extension = _resolve_trace_sample_indices(len(extension_indices))
-                    extension_indices = extension_indices[sampled_extension]
-                    extension_x = np.asarray(plot_x_model)[extension_indices]
+                extension_indices = (
+                    np.flatnonzero(extension_mask) if latest_fit_available else np.array([], int)
+                )
+                extension_indices = extension_indices[
+                    _resolve_trace_sample_indices(len(extension_indices))
+                ]
+                # Past the last observed date the line follows the latest fit.
+                extension_log = (
+                    historical_intercepts[latest_fit_index]
+                    + historical_slopes[latest_fit_index]
+                    * np.asarray(m_log_d, dtype=float)[extension_indices]
+                    if len(extension_indices)
+                    else np.array([], dtype=float)
+                )
+                historical_x = _join_history_and_extension_x(
+                    plot_x_main, np.asarray(plot_x_model)[extension_indices], is_log_time
+                )
+                historical_line_log = np.append(historical_fair_values, extension_log)
+                historical_line_fair, _, _ = evaluate_powerlaw_values(historical_line_log, 0.0, 1.0)
                 historical_sigma_offsets = np.asarray(
                     (
                         historical_powerlaw_sigma_offsets
@@ -1125,14 +1146,15 @@ def render_main_model_chart(
 
                 def add_historical_sigma_traces(styles):
                     for offset_index, sigma_label, color, legendgroup in styles:
+                        offsets = historical_sigma_offsets[offset_index]
                         sigma_values, _, _ = evaluate_powerlaw_values(
-                            historical_fair_values,
-                            historical_sigma_offsets[offset_index],
+                            historical_line_log,
+                            np.append(offsets, np.full(len(extension_log), offsets[-1])),
                             1.0,
                         )
                         fig.add_trace(
                             go.Scatter(
-                                x=plot_x_main,
+                                x=historical_x,
                                 y=sigma_values,
                                 mode="lines",
                                 line=dict(color=color, width=1.2, dash="dot"),
@@ -1146,40 +1168,18 @@ def render_main_model_chart(
                                 ),
                             )
                         )
-                        if has_historical_extension:
-                            extension_sigma_values, _, _ = evaluate_powerlaw_values(
-                                extension_log,
-                                historical_sigma_offsets[offset_index, latest_fit_index],
-                                1.0,
-                            )
-                            fig.add_trace(
-                                go.Scatter(
-                                    x=extension_x,
-                                    y=extension_sigma_values[extension_indices],
-                                    mode="lines",
-                                    line=dict(color=color, width=1.2, dash="dot"),
-                                    name=sigma_label,
-                                    legendgroup=legendgroup,
-                                    showlegend=False,
-                                    hovertemplate=(
-                                        f"<b>{sigma_label}</b>: "
-                                        f"{currency_prefix}%{{y:,.{currency_decimals}f}}{currency_suffix}"
-                                        "<extra></extra>"
-                                    ),
-                                )
-                            )
 
                 historical_sigma_available = historical_sigma_offsets.shape == (
                     4,
-                    len(historical_fair_display),
+                    len(historical_fair_values),
                 )
                 if historical_sigma_available:
                     add_historical_sigma_traces(historical_sigma_styles[:2])
 
                 fig.add_trace(
                     go.Scatter(
-                        x=plot_x_main,
-                        y=historical_fair_display,
+                        x=historical_x,
+                        y=historical_line_fair,
                         mode="lines",
                         line=dict(color="#f0b90b", width=2.2),
                         name="Historical PowerLaw",
@@ -1192,23 +1192,6 @@ def render_main_model_chart(
                         ),
                     )
                 )
-                if has_historical_extension:
-                    fig.add_trace(
-                        go.Scatter(
-                            x=extension_x,
-                            y=extension_fair[extension_indices],
-                            mode="lines",
-                            line=dict(color="#f0b90b", width=2.2),
-                            name="Historical PowerLaw",
-                            legendgroup="historical_power_regression",
-                            showlegend=False,
-                            hovertemplate=(
-                                "<b>Historical PowerLaw</b>: "
-                                f"{currency_prefix}%{{y:,.{currency_decimals}f}}{currency_suffix}"
-                                "<extra></extra>"
-                            ),
-                        )
-                    )
 
                 if historical_sigma_available:
                     add_historical_sigma_traces(historical_sigma_styles[2:])
@@ -1401,7 +1384,9 @@ def render_main_model_chart(
             current_gen_date,
             view_max,
             m_dates,
-            min_label_spacing=MOBILE_TICK_LABEL_MIN_SPACING if is_mobile else 0.0,
+            min_label_spacing=(
+                MOBILE_TICK_LABEL_MIN_SPACING if is_mobile else DESKTOP_TICK_LABEL_MIN_SPACING
+            ),
         )
         fig.update_xaxes(
             type="log",

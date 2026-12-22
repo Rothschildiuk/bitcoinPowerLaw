@@ -121,7 +121,65 @@ class TestUIChartsHelpers(unittest.TestCase):
                 trace for trace in captured["fig"].data if trace.name == "Bitcoin oscillator"
             )
             np.testing.assert_allclose(oscillator_trace.y, [1.1, 0.9, 1.2])
-            self.assertEqual(captured["fig"].layout.yaxis.type, "log")
+            # The date heads the hover once; the raw day number and per-line dates stay out.
+            self.assertEqual(captured["fig"].layout.xaxis.unifiedhovertitle.text, " ")
+            date_trace = captured["fig"].data[0]
+            self.assertEqual(list(date_trace.customdata), list(dates.strftime("%d.%m.%Y")))
+            self.assertNotIn("<br>", oscillator_trace.hovertemplate + model_trace.hovertemplate)
+            sigma_traces = [t for t in captured["fig"].data if "-2σ" in (t.name or "")]
+            # One line per level through the horizon, so no sigma is listed twice at the join.
+            self.assertEqual(len(sigma_traces), 1)
+            self.assertEqual(list(sigma_traces[0].x), list(days))
+            np.testing.assert_allclose(sigma_traces[0].y, 10.0**-0.2)
+            self.assertIn("-2σ", sigma_traces[0].hovertemplate)
+
+    def test_historical_oscillator_sigma_dates_stay_uniform_on_linear_time(self):
+        dates = pd.date_range("2020-01-01", periods=4, freq="D")
+        history = dates[:3].as_unit("us")
+        captured = {}
+        with patch(
+            "ui.charts.st.plotly_chart",
+            side_effect=lambda fig, **kwargs: captured.update(fig=fig),
+        ):
+            render_powerlaw_oscillator_chart(
+                mode=MODE_POWERLAW,
+                time_scale="Lin",
+                df_display=pd.DataFrame(
+                    {"CloseDisplay": [110.0, 90.0, 120.0], "FairDisplay": 100.0}, index=history
+                ),
+                current_gen_date=pd.Timestamp("2009-01-03"),
+                view_max=4003.0,
+                # Object timestamps, unlike the datetime64 history index.
+                plot_x_model=list(dates),
+                plot_x_main=history,
+                m_dates=list(dates),
+                m_dates_str=dates.strftime("%d.%m.%Y").to_numpy(),
+                historical_powerlaw_fair=np.full(3, 2.0),
+                historical_powerlaw_sigma_offsets=np.tile([[-0.2], [-0.1], [0.1], [0.2]], (1, 3)),
+                powerlaw_sigma_display_mode=POWERLAW_SIGMA_MODE_HISTORICAL,
+                p2_5=-0.2,
+                p16_5=-0.1,
+                p83_5=0.1,
+                p97_5=0.2,
+                pl_template="plotly_dark",
+                pl_bg_color="#000",
+                pl_grid_color="#333",
+                pl_btc_color="#fff",
+                pl_legend_color="#fff",
+                pl_text_color="#fff",
+                c_hover_bg="#111",
+                c_hover_text="#fff",
+                c_border="#333",
+                target_series_name="Bitcoin",
+                target_series_unit="USD",
+                show_halving_lines=False,
+                chart_key="test-oscillator-linear",
+            )
+
+        sigma_trace = next(t for t in captured["fig"].data if t.name == "Historical -2σ")
+        self.assertEqual({type(value) for value in sigma_trace.x}, {type(sigma_trace.x[0])})
+        self.assertNotIsInstance(sigma_trace.x[0], (int, np.integer))
+        self.assertEqual(list(pd.to_datetime(sigma_trace.x)), list(dates))
 
     def test_historical_powerlaw_continues_from_latest_fit_to_model_horizon(self):
         dates = pd.date_range("2020-01-01", periods=5, freq="D")
@@ -188,10 +246,10 @@ class TestUIChartsHelpers(unittest.TestCase):
             for trace in captured["fig"].data
             if trace.name == "Historical PowerLaw" and not trace.showlegend
         ]
-        self.assertEqual(len(fair_traces), 2)
-        self.assertEqual(fair_traces[1].x[0], model_days[3])
-        self.assertEqual(fair_traces[1].x[-1], model_days[-1])
-        self.assertTrue(set(fair_traces[0].x).isdisjoint(fair_traces[1].x))
+        # One line through the horizon, so the hover near today lists each level once.
+        self.assertEqual(len(fair_traces), 1)
+        self.assertEqual(list(fair_traces[0].x), list(model_days))
+        np.testing.assert_allclose(np.log10(fair_traces[0].y), 1.0 + 0.5 * np.log10(model_days))
         self.assertNotIn("%{customdata}", fair_traces[0].hovertemplate)
         sigma_names = (
             "+2σ (97.725th percentile)",
@@ -199,23 +257,21 @@ class TestUIChartsHelpers(unittest.TestCase):
             "-1σ (15.865th percentile)",
             "-2σ (2.275th percentile)",
         )
-        for sigma_name in sigma_names:
+        for sigma_name, offset in zip(sigma_names, (0.2, 0.1, -0.1, -0.2)):
             sigma_traces = [trace for trace in captured["fig"].data if trace.name == sigma_name]
-            self.assertEqual(len(sigma_traces), 2)
-            self.assertEqual(sigma_traces[1].x[0], model_days[3])
-            self.assertEqual(sigma_traces[1].x[-1], model_days[-1])
-            self.assertTrue(set(sigma_traces[0].x).isdisjoint(sigma_traces[1].x))
-            for sigma_trace in sigma_traces:
-                self.assertIn(f"<b>{sigma_name}</b>", sigma_trace.hovertemplate)
-                self.assertIn("%{y:,.0f}", sigma_trace.hovertemplate)
+            self.assertEqual(len(sigma_traces), 1)
+            sigma_trace = sigma_traces[0]
+            self.assertEqual(list(sigma_trace.x), list(model_days))
+            np.testing.assert_allclose(
+                np.log10(sigma_trace.y), 1.0 + 0.5 * np.log10(model_days) + offset
+            )
+            self.assertIn(f"<b>{sigma_name}</b>", sigma_trace.hovertemplate)
+            self.assertIn("%{y:,.0f}", sigma_trace.hovertemplate)
 
         hover_trace_names = [
             trace.name
             for trace in captured["fig"].data
-            if not trace.showlegend
-            and trace.name in (*sigma_names, "Historical PowerLaw")
-            and len(trace.x) == len(display_days)
-            and trace.x[0] == display_days[0]
+            if not trace.showlegend and trace.name in (*sigma_names, "Historical PowerLaw")
         ]
         self.assertEqual(
             hover_trace_names,

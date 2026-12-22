@@ -88,7 +88,7 @@ from ui.charts import (
     render_main_model_chart,
     render_powerlaw_oscillator_chart,
 )
-from ui.kpi import render_model_kpis
+from ui.kpi import render_model_kpis, resolve_historical_kpi_inputs
 from ui.sidebar import render_sidebar_panel
 from services.series_store import (
     SeriesFrameStore as SharedSeriesFrameStore,
@@ -1442,15 +1442,46 @@ else:
     )
 
 # --- KPI ---
+kpi_df, kpi_a, kpi_b, kpi_r2 = df_display, a_active, b_active, current_r2
+kpi_sigma_offsets = (p2_5, p16_5, p83_5, p97_5)
+historical_kpi_inputs = (
+    resolve_historical_kpi_inputs(
+        df_display,
+        historical_powerlaw_intercepts,
+        historical_powerlaw_slopes,
+        historical_powerlaw_fair,
+        historical_powerlaw_sigma_offsets,
+    )
+    if show_historical_powerlaw
+    else None
+)
+if historical_kpi_inputs is not None:
+    kpi_df, kpi_a, kpi_b, kpi_sigma_offsets = historical_kpi_inputs
+    # raw_df ends before the live point, which no fit has seen. Volatility is scored on its
+    # 90-day mean, as in the sidebar.
+    if powerlaw_series == POWERLAW_SERIES_BITCOIN_VOLATILITY:
+        kpi_r2 = power_law.calculate_r2_for_manual_params_on_rolling_mean(
+            raw_df["AbsDays"].values[valid_idx],
+            raw_df["Close"].values[valid_idx],
+            genesis_offset,
+            kpi_a,
+            kpi_b,
+            window_days=90,
+        )
+    else:
+        kpi_r2 = power_law.calculate_r2_for_manual_params(
+            raw_df["AbsDays"].values[valid_idx],
+            raw_df["LogClose"].values[valid_idx],
+            genesis_offset,
+            kpi_a,
+            kpi_b,
+        )
 render_model_kpis(
-    df_display,
-    a_active,
-    b_active,
-    current_r2,
-    p2_5,
-    p16_5,
-    p83_5,
-    p97_5,
+    kpi_df,
+    kpi_a,
+    kpi_b,
+    kpi_r2,
+    *kpi_sigma_offsets,
     currency_prefix,
     currency_suffix,
     currency_decimals,
