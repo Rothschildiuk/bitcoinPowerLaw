@@ -437,8 +437,10 @@ def _render_powerlaw_series_selector(powerlaw_series):
 
     series_options = group_map[selected_group]
     if powerlaw_series not in series_options:
-        powerlaw_series = series_options[0]
-        st.session_state[KEY_POWERLAW_SERIES] = powerlaw_series
+        # Rerun so the radio is drawn with its new index now. A changed index makes it a new
+        # widget, and doing that on the next click would swallow the click.
+        st.session_state[KEY_POWERLAW_SERIES] = series_options[0]
+        st.rerun()
 
     selected_series = st.radio(
         "Series",
