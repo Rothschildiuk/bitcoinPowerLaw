@@ -55,6 +55,7 @@ class PortfolioViewModel:
     period_change_usd_label: str
     period_change_pct_label: str
     period_cash_flow_label: str
+    price_column: str
 
 
 @dataclass(frozen=True)
@@ -291,24 +292,7 @@ def normalize_periodic_growth_rate(current_values, previous_values, elapsed_days
 def resolve_portfolio_scenario_log_offset(settings):
     percentile_offsets = settings.residual_percentile_offsets_log
     if percentile_offsets is not None:
-        scenario_levels = np.array([-2.0, -1.0, 0.0, 1.0, 2.0], dtype=float)
-        scenario_offsets = np.array(
-            [
-                percentile_offsets[0],
-                percentile_offsets[1],
-                0.0,
-                percentile_offsets[2],
-                percentile_offsets[3],
-            ],
-            dtype=float,
-        )
-        log_offset = float(
-            np.interp(
-                float(settings.sigma_level),
-                scenario_levels,
-                scenario_offsets,
-            )
-        )
+        log_offset = interpolate_sigma_offset_from_level(settings.sigma_level, percentile_offsets)
     else:
         log_offset = float(settings.sigma_level) * float(settings.residual_sigma_log)
 
@@ -316,19 +300,19 @@ def resolve_portfolio_scenario_log_offset(settings):
 
 
 def interpolate_sigma_offset_from_level(sigma_level, percentile_offsets):
-    """Log-offset of a sigma level, interpolated between the stored percentiles."""
+    """Log-offset of a sigma level, the inverse of interpolate_sigma_level_from_log_offset.
+
+    Interpolates between the stored percentiles and continues the outer segment past ±2σ,
+    so a market beyond the band maps back to its own price instead of to the band edge.
+    """
+    sigma_level = float(sigma_level)
+    p2_5, p16_5, p83_5, p97_5 = (float(value) for value in percentile_offsets)
+    if sigma_level < -2.0:
+        return p2_5 + (sigma_level + 2.0) * (p16_5 - p2_5)
+    if sigma_level > 2.0:
+        return p97_5 + (sigma_level - 2.0) * (p97_5 - p83_5)
     return float(
-        np.interp(
-            float(sigma_level),
-            (-2.0, -1.0, 0.0, 1.0, 2.0),
-            (
-                percentile_offsets[0],
-                percentile_offsets[1],
-                0.0,
-                percentile_offsets[2],
-                percentile_offsets[3],
-            ),
-        )
+        np.interp(sigma_level, (-2.0, -1.0, 0.0, 1.0, 2.0), (p2_5, p16_5, 0.0, p83_5, p97_5))
     )
 
 
@@ -439,19 +423,8 @@ def estimate_current_monthly_pension(
         intercept_a,
         slope_b,
     )
-    scenario_levels = np.array([-2.0, -1.0, 0.0, 1.0, 2.0], dtype=float)
-    scenario_offsets = np.array(
-        [
-            percentile_offsets[0],
-            percentile_offsets[1],
-            0.0,
-            percentile_offsets[2],
-            percentile_offsets[3],
-        ],
-        dtype=float,
-    )
-    current_floor_offset = float(
-        np.interp(float(floor_sigma_level), scenario_levels, scenario_offsets)
+    current_floor_offset = interpolate_sigma_offset_from_level(
+        floor_sigma_level, percentile_offsets
     )
     current_floor_price = float(np.power(10.0, current_model_log + current_floor_offset))
     next_month_floor_price = float(next_month_fair_price[0] * np.power(10.0, current_floor_offset))
@@ -511,7 +484,6 @@ def calculate_monthly_buy_portfolio_values(
     purchase_anchor_day,
     log_price_offset=0.0,
     monthly_mom_change_pct=0.0,
-    cash_flow_start=None,
 ):
     projection_dates = pd.to_datetime(date_index)
     fair_price_arr = np.asarray(fair_prices, dtype=float)
@@ -534,10 +506,8 @@ def calculate_monthly_buy_portfolio_values(
         return total_btc, fair_price_arr * total_btc, invested_capital
 
     # Each month trades on its last day, on the growth of that month, starting with the
-    # anchor's month unless the caller starts earlier.
-    if cash_flow_start is None:
-        cash_flow_start = purchase_anchor_day
-    purchase_start = pd.Timestamp(cash_flow_start).normalize() + pd.offsets.MonthEnd(0)
+    # anchor's month: the BTC amount is today's, so earlier months must not trade it.
+    purchase_start = pd.Timestamp(purchase_anchor_day).normalize() + pd.offsets.MonthEnd(0)
 
     purchase_end = pd.Timestamp(projection_dates.max()).normalize()
     purchase_dates = pd.date_range(start=purchase_start, end=purchase_end, freq="ME")
@@ -643,10 +613,9 @@ def build_portfolio_projection(
     # Row 0 is the pre-display row the view model drops; the anchor follows the history.
     projection_lookback = history_periods + 1
 
-    cash_flow_start = None
     if settings.forecast_unit == "Year":
-        # A yearly row covers its whole calendar year: valued on 31 December, with the
-        # cash flows from January through December of that year.
+        # A yearly row is valued on 31 December. The current year only carries the cash
+        # flows from this month on.
         latest_year = int(anchor_day.year)
         start_period = pd.Timestamp(f"{latest_year - projection_lookback}-12-31")
         date_index = pd.date_range(
@@ -654,7 +623,6 @@ def build_portfolio_projection(
             periods=settings.forecast_horizon + projection_lookback,
             freq="YE",
         )
-        cash_flow_start = pd.Timestamp(f"{latest_year}-01-01")
         change_usd_col, change_pct_col = "YoY_USD", "YoY_pct"
         table_title = "Yearly growth table"
     elif settings.forecast_unit == "Day":
@@ -677,7 +645,6 @@ def build_portfolio_projection(
             periods=settings.forecast_horizon + projection_lookback,
             freq="ME",
         )
-        cash_flow_start = latest_month_start
         change_usd_col, change_pct_col = "MoM_USD", "MoM_pct"
         table_title = "Monthly growth table"
 
@@ -703,7 +670,6 @@ def build_portfolio_projection(
             purchase_anchor_day=anchor_day,
             log_price_offset=log_price_offset,
             monthly_mom_change_pct=settings.monthly_mom_change_pct,
-            cash_flow_start=cash_flow_start,
         )
     )
 
@@ -789,6 +755,7 @@ def build_portfolio_view_model(
     monthly_buy_amount,
     currency_unit,
     monthly_mom_change_pct=0.0,
+    price_label="Fair Price",
 ):
     projection_df = projection_result.portfolio_df.copy()
     projection_df["DcaPeriodCashFlowUSD"] = (
@@ -840,6 +807,7 @@ def build_portfolio_view_model(
         currency_unit,
         is_buying=dca_is_buying,
     )
+    price_column = f"{price_label} ({currency_unit})"
     table_df = portfolio_display_df.copy()
     if projection_result.forecast_unit == "Year":
         table_df["Date"] = table_df["Date"].dt.strftime("%Y")
@@ -849,7 +817,7 @@ def build_portfolio_view_model(
         table_df["Date"] = table_df["Date"].dt.strftime("%Y-%m")
     table_df = table_df.rename(
         columns={
-            "FairPriceDisplay": f"Fair Price ({currency_unit})",
+            "FairPriceDisplay": price_column,
             "PortfolioDisplay": f"Portfolio if not selling ({currency_unit})",
             "DcaPortfolioDisplay": f"Remaining BTC value ({currency_unit})",
             "DcaPeriodCashFlowDisplay": period_cash_flow_label,
@@ -861,7 +829,7 @@ def build_portfolio_view_model(
     )
     display_columns = [
         "Date",
-        f"Fair Price ({currency_unit})",
+        price_column,
         f"Portfolio if not selling ({currency_unit})",
     ]
     if dca_enabled:
@@ -889,6 +857,7 @@ def build_portfolio_view_model(
         period_change_usd_label=period_change_usd_label,
         period_change_pct_label=period_change_pct_label,
         period_cash_flow_label=period_cash_flow_label,
+        price_column=price_column,
     )
 
 
@@ -909,7 +878,10 @@ def resolve_backtest_monthly_prices(price_display_df, years):
 
     latest_date = pd.Timestamp(price_series.index.max())
     start_date = latest_date - pd.DateOffset(years=int(years))
-    windowed_series = price_series[price_series.index >= start_date]
+    if latest_date.is_month_end:
+        start_date += pd.offsets.MonthEnd(0)
+    # Exclusive start: N years ending on a month end hold N * 12 month ends, not one more.
+    windowed_series = price_series[price_series.index > start_date]
     if windowed_series.empty:
         return None
 
@@ -958,7 +930,8 @@ def build_portfolio_real_data_backtest(
     the day's actual price. ``pension_growth`` carries that growth per BTC for each trade
     date and must already be walk-forward; build it with ``build_causal_pension_growth``.
     Without it the strategy falls back to withdrawing from realised month-on-month price
-    growth, which is causal by nature.
+    growth, which is causal by nature. A newest month that has not ended yet is valued at
+    its latest price but does not trade.
     """
     monthly_prices = resolve_backtest_monthly_prices(price_display_df, years)
     if monthly_prices is None:
@@ -989,12 +962,18 @@ def build_portfolio_real_data_backtest(
         if not np.any(np.isfinite(pension_growth.to_numpy(dtype=float))):
             pension_growth = None
 
+    latest_date = pd.Timestamp(monthly_prices.index[-1])
+    unfinished_month_date = None if latest_date.is_month_end else latest_date
+
     rows = []
     months_without_floor = 0
     for date, price in monthly_prices.items():
         price = float(price)
         hold_value = initial_btc * price
-        if pension_growth is None:
+        month_is_open = date == unfinished_month_date
+        if month_is_open:
+            positive_price_growth = 0.0
+        elif pension_growth is None:
             positive_price_growth = (
                 max(price - previous_actual_price, 0.0)
                 if previous_actual_price is not None
@@ -1009,7 +988,7 @@ def build_portfolio_real_data_backtest(
                 months_without_floor += 1
                 positive_price_growth = 0.0
         withdrawal = positive_price_growth * strategy_btc * sell_ratio
-        period_cash_flow = monthly_cash_flow - withdrawal
+        period_cash_flow = 0.0 if month_is_open else monthly_cash_flow - withdrawal
         if period_cash_flow >= 0.0:
             strategy_btc += period_cash_flow / price
         else:

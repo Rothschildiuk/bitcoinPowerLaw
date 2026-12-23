@@ -73,6 +73,7 @@ from core.utils import (
     calculate_historical_sigma_offsets,
     estimate_current_monthly_pension,
     evaluate_powerlaw_values,
+    interpolate_sigma_offset_from_level,
     interpolate_sigma_level_from_log_offset,
     powerlaw_parameters_are_unstable,
     resolve_trend_parameters,
@@ -96,6 +97,19 @@ from services.series_store import (
 )
 from ui.theme import apply_theme_css, get_theme
 from ui.viewport import is_mobile_client
+
+PORTFOLIO_PERSISTENT_WIDGET_KEYS = (
+    KEY_PORTFOLIO_STRATEGY_VIEW,
+    KEY_PORTFOLIO_SIGMA_LEVEL,
+    KEY_PORTFOLIO_MONTHLY_BUY_AMOUNT,
+    KEY_PORTFOLIO_MONTHLY_MOM_CHANGE_PCT,
+    KEY_PORTFOLIO_FORECAST_HORIZON,
+    KEY_PORTFOLIO_HISTORY_PERIODS,
+    KEY_PORTFOLIO_PENSION_PAYOUT_PCT,
+    KEY_PORTFOLIO_BACKTEST_STRATEGY_PCT,
+    KEY_PORTFOLIO_BACKTEST_SIGMA_LEVEL,
+    KEY_PORTFOLIO_BACKTEST_YEARS,
+)
 
 
 def initialize_app_session_state():
@@ -122,6 +136,11 @@ def initialize_app_session_state():
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
+    # Streamlit drops a widget's value once a run does not render it, so switching views
+    # would reset the others. Writing the value back marks it as ours and keeps it.
+    for key in PORTFOLIO_PERSISTENT_WIDGET_KEYS:
+        if key in st.session_state:
+            st.session_state[key] = st.session_state[key]
     if float(st.session_state.get(KEY_PORTFOLIO_BTC_AMOUNT, 2.0)) == 0.0:
         st.session_state[KEY_PORTFOLIO_BTC_AMOUNT] = 2.0
 
@@ -256,6 +275,23 @@ def calculate_peak_powerlaw_overlay(
     }
 
 
+def format_signed_money(value, currency_prefix, currency_suffix, currency_decimals):
+    """Money text with the minus ahead of the currency sign.
+
+    st.metric reads the direction of a delta off a leading minus, so "€-5" showed as growth.
+    """
+    amount = f"{abs(value):,.{int(currency_decimals)}f}"
+    is_negative = value < 0.0 and any(digit in amount for digit in "123456789")
+    return f"{'-' if is_negative else ''}{currency_prefix}{amount}{currency_suffix}"
+
+
+def resolve_portfolio_chart_x_range(dates, max_padding_days=90):
+    """X range with a lead-in scaled to the span, so short daily charts are not half empty."""
+    first_date, last_date = dates.min(), dates.max()
+    padding_days = min(max((last_date - first_date).days * 0.03, 1.0), float(max_padding_days))
+    return [first_date - pd.Timedelta(days=padding_days), last_date]
+
+
 def resolve_current_sigma_level(df_display, percentile_offsets):
     current_price = float(df_display["CloseDisplay"].iloc[-1])
     current_model_log = float(df_display["ModelLog"].iloc[-1])
@@ -273,7 +309,7 @@ def style_portfolio_table(
     historical_periods=0,
 ):
     column_colors = {
-        f"Fair Price ({currency_unit})": "#f0b90b",
+        portfolio_view.price_column: "#f0b90b",
         f"Portfolio if not selling ({currency_unit})": "#f0b90b",
     }
     if portfolio_view.dca_enabled:
@@ -414,7 +450,9 @@ def render_portfolio_view(
     display_currency_decimals = int(currency_decimals)
 
     def format_portfolio_money(value):
-        return f"{currency_prefix}{value:,.{display_currency_decimals}f}{currency_suffix}"
+        return format_signed_money(
+            value, currency_prefix, currency_suffix, display_currency_decimals
+        )
 
     portfolio_strategy_view = st.session_state.get(
         KEY_PORTFOLIO_STRATEGY_VIEW, PORTFOLIO_VIEW_ACCUMULATION
@@ -504,11 +542,22 @@ def render_portfolio_view(
         projection_slope_b,
         settings,
     )
+    if use_peak_powerlaw_scenario:
+        price_label = "Peak PowerLaw Price"
+    elif use_trough_powerlaw_scenario:
+        price_label = "Trough PowerLaw Price"
+    elif use_current_sigma_scenario:
+        price_label = f"Price at {settings.sigma_level:+.2f}σ"
+    elif settings.sigma_level != 0:
+        price_label = f"Price at {settings.sigma_level:+g}σ"
+    else:
+        price_label = "Fair Price"
     portfolio_view = build_portfolio_view_model(
         projection_result,
         monthly_buy_amount=settings.monthly_buy_amount,
         currency_unit=currency_unit,
         monthly_mom_change_pct=settings.monthly_mom_change_pct,
+        price_label=price_label,
     )
 
     unstable_portfolio = powerlaw_parameters_are_unstable(
@@ -519,7 +568,6 @@ def render_portfolio_view(
         st.info("Portfolio projection needs a stable model fit to calculate fair-value metrics.")
         return
 
-    money_fmt = f"{currency_prefix}{{:,.{display_currency_decimals}f}}{currency_suffix}"
     scenario_multiplier = np.power(10.0, resolve_portfolio_scenario_log_offset(settings))
     current_projection_day = max(
         float((df_display.index[-1] - current_gen_date).days),
@@ -562,7 +610,7 @@ def render_portfolio_view(
                 f"Net cash flow by horizon: {format_portfolio_money(portfolio_view.last_dca_invested_capital)}"
             )
             st.caption(
-                "Monthly buy/sell runs on each month's last day, from the current month (January in the yearly view). MoM sell takes that month's growth."
+                "Monthly buy/sell runs on each month's last day, from the current month. MoM sell takes that month's growth."
             )
         else:
             g2.metric(
@@ -670,10 +718,7 @@ def render_portfolio_view(
             xaxis=dict(
                 gridcolor=pl_grid_color,
                 tickfont=dict(color=pl_text_color),
-                range=[
-                    portfolio_view.portfolio_display_df["Date"].min() - pd.Timedelta(days=90),
-                    portfolio_view.portfolio_display_df["Date"].max(),
-                ],
+                range=resolve_portfolio_chart_x_range(portfolio_view.portfolio_display_df["Date"]),
             ),
             yaxis=dict(gridcolor=pl_grid_color, tickfont=dict(color=pl_text_color)),
             hoverlabel=dict(
@@ -692,15 +737,15 @@ def render_portfolio_view(
 
         st.markdown(f"#### {portfolio_view.table_title}")
         style_format = {
-            f"Fair Price ({currency_unit})": money_fmt,
-            f"Portfolio if not selling ({currency_unit})": money_fmt,
-            portfolio_view.period_change_usd_label: money_fmt,
+            portfolio_view.price_column: format_portfolio_money,
+            f"Portfolio if not selling ({currency_unit})": format_portfolio_money,
+            portfolio_view.period_change_usd_label: format_portfolio_money,
             portfolio_view.period_change_pct_label: "{:+.2f}%",
         }
         if portfolio_view.dca_enabled:
-            style_format[f"Remaining BTC value ({currency_unit})"] = money_fmt
-            style_format[portfolio_view.period_cash_flow_label] = money_fmt
-            style_format[f"Net cash flow ({currency_unit})"] = money_fmt
+            style_format[f"Remaining BTC value ({currency_unit})"] = format_portfolio_money
+            style_format[portfolio_view.period_cash_flow_label] = format_portfolio_money
+            style_format[f"Net cash flow ({currency_unit})"] = format_portfolio_money
             style_format["BTC after monthly cash flow"] = "{:,.6f}"
         st.dataframe(
             style_portfolio_table(
@@ -839,19 +884,8 @@ def render_portfolio_view(
             ("+1σ", 1.0),
             ("+2σ", 2.0),
         ]
-        sigma_scenario_levels = np.array([-2.0, -1.0, 0.0, 1.0, 2.0], dtype=float)
-        sigma_scenario_offsets = np.array(
-            [
-                percentile_offsets[0],
-                percentile_offsets[1],
-                0.0,
-                percentile_offsets[2],
-                percentile_offsets[3],
-            ],
-            dtype=float,
-        )
-        pension_floor_offset = float(
-            np.interp(pension_floor_sigma, sigma_scenario_levels, sigma_scenario_offsets)
+        pension_floor_offset = interpolate_sigma_offset_from_level(
+            pension_floor_sigma, percentile_offsets
         )
         sigma_table_rows = []
         for sigma_label, sigma_level in sigma_table_levels:
@@ -861,9 +895,7 @@ def render_portfolio_view(
                 sigma_diff_pct = 0.0
                 sigma_label = f"Current σ ({pension_estimate.current_sigma_level:+.2f}σ)"
             else:
-                sigma_offset = float(
-                    np.interp(sigma_level, sigma_scenario_levels, sigma_scenario_offsets)
-                )
+                sigma_offset = interpolate_sigma_offset_from_level(sigma_level, percentile_offsets)
                 sigma_price = float(np.power(10.0, current_model_log + sigma_offset))
                 sigma_next_price = float(
                     pension_estimate.next_month_floor_price
@@ -1012,6 +1044,8 @@ def render_portfolio_view(
             "Starting BTC",
             f"{max(float(settings.btc_amount), 0.0):,.4f} BTC",
             delta=format_portfolio_money(result.start_value),
+            delta_color="off",
+            delta_arrow="off",
         )
         m2.metric(
             "Hold-only today",
@@ -1022,6 +1056,8 @@ def render_portfolio_view(
             "Strategy today",
             format_portfolio_money(result.strategy_last_value),
             delta=f"{result.strategy_btc:.4f} BTC left",
+            delta_color="off",
+            delta_arrow="off",
         )
         m4.metric("Total withdrawn", format_portfolio_money(total_withdrawal))
 
@@ -1120,12 +1156,12 @@ def render_portfolio_view(
         )
 
         backtest_format = {
-            f"Actual BTC price ({currency_unit})": money_fmt,
-            f"Hold-only value ({currency_unit})": money_fmt,
-            f"Strategy value ({currency_unit})": money_fmt,
-            f"Monthly buy ({currency_unit})": money_fmt,
-            result.monthly_withdrawal_label: money_fmt,
-            f"Net cash flow ({currency_unit})": money_fmt,
+            f"Actual BTC price ({currency_unit})": format_portfolio_money,
+            f"Hold-only value ({currency_unit})": format_portfolio_money,
+            f"Strategy value ({currency_unit})": format_portfolio_money,
+            f"Monthly buy ({currency_unit})": format_portfolio_money,
+            result.monthly_withdrawal_label: format_portfolio_money,
+            f"Net cash flow ({currency_unit})": format_portfolio_money,
             "BTC after strategy": "{:,.6f}",
         }
         st.dataframe(
@@ -1143,7 +1179,7 @@ def render_portfolio_view(
                 f"{result.months_without_floor} month(s) had too little prior history to fit a floor and withdrew nothing."
             )
         st.caption(
-            f"Backtest starts with the sidebar BTC quantity. Withdrawals are calculated from one month of model growth on the selected {result.monthly_withdrawal_label.replace(f' ({currency_unit})', '')}, then sold at the real BTC price on that month's last trading day. The floor is refitted for every month on data available up to that same day and nothing later, so no month is sized by prices it could not have seen."
+            f"Backtest starts with the sidebar BTC quantity. Withdrawals are calculated from one month of model growth on the selected {result.monthly_withdrawal_label.replace(f' ({currency_unit})', '')}, then sold at the real BTC price on that month's last trading day. A month still in progress is valued at the latest price but sells nothing. The floor is refitted for every month on data available up to that same day and nothing later, so no month is sized by prices it could not have seen."
         )
 
 

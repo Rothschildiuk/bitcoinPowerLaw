@@ -14,6 +14,7 @@ from core.utils import (
     estimate_current_monthly_pension,
     get_growth_change_labels,
     interpolate_sigma_level_from_log_offset,
+    interpolate_sigma_offset_from_level,
     normalize_periodic_growth_rate,
     rate_withdrawal_attractiveness,
     resolve_backtest_monthly_prices,
@@ -60,6 +61,34 @@ class TestPortfolioHelpers(unittest.TestCase):
         )
 
         self.assertTrue(np.isclose(sigma_level, 0.5))
+
+    def test_sigma_offset_round_trips_beyond_the_percentile_band(self):
+        percentile_offsets = (-0.4, -0.25, 0.3, 0.7)
+        for log_offset in (-0.55, -0.4, -0.3, 0.1, 0.7, 0.9):
+            with self.subTest(log_offset=log_offset):
+                level = interpolate_sigma_level_from_log_offset(log_offset, percentile_offsets)
+                self.assertAlmostEqual(
+                    interpolate_sigma_offset_from_level(level, percentile_offsets), log_offset
+                )
+
+    def test_pension_on_the_current_sigma_starts_from_the_current_price(self):
+        percentile_offsets = (-0.4, -0.25, 0.3, 0.7)
+        estimate = estimate_current_monthly_pension(
+            current_price=100.0 * 10.0**-0.55,
+            current_model_log=2.0,
+            current_date=pd.Timestamp("2026-01-31"),
+            current_gen_date=pd.Timestamp("2009-01-03"),
+            intercept_a=2.0 - 5.0 * np.log10(6237.0),
+            slope_b=5.0,
+            btc_amount=1.0,
+            sell_mom_change_pct=100.0,
+            percentile_offsets=percentile_offsets,
+            floor_sigma_level=interpolate_sigma_level_from_log_offset(-0.55, percentile_offsets),
+        )
+
+        self.assertLess(estimate.current_sigma_level, -2.0)
+        self.assertAlmostEqual(estimate.current_floor_price, estimate.current_price)
+        self.assertAlmostEqual(estimate.minimum_monthly_withdrawal, estimate.max_monthly_withdrawal)
 
     def test_estimate_current_monthly_pension_uses_current_exact_sigma_line(self):
         estimate = estimate_current_monthly_pension(
@@ -214,7 +243,7 @@ class TestPortfolioHelpers(unittest.TestCase):
                 self.assertEqual(result.portfolio_df["Date"].iloc[0], expected_first_date)
                 self.assertEqual(len(result.portfolio_df), 3 + history_periods + 1)
 
-    def test_build_portfolio_projection_year_row_covers_the_whole_calendar_year(self):
+    def test_build_portfolio_projection_year_row_sells_only_from_the_current_month(self):
         def project(forecast_unit, forecast_horizon):
             settings = PortfolioSettings(
                 btc_amount=2.0,
@@ -236,7 +265,12 @@ class TestPortfolioHelpers(unittest.TestCase):
         view_row = yearly.loc[pd.Timestamp("2026-12-31")]
         previous_row = yearly.loc[pd.Timestamp("2025-12-31")]
 
-        # Sells run from January of the current year, not from next month.
+        # Sells start this month, exactly as in the monthly view, not back in January.
+        monthly_row = project("Month", 4).loc[pd.Timestamp("2026-12-31")]
+        self.assertAlmostEqual(view_row["DcaBTC"], monthly_row["DcaBTC"])
+        self.assertAlmostEqual(
+            view_row["DcaInvestedCapitalUSD"], monthly_row["DcaInvestedCapitalUSD"]
+        )
         self.assertLess(view_row["DcaInvestedCapitalUSD"], 0.0)
         self.assertEqual(previous_row["DcaInvestedCapitalUSD"], 0.0)
         self.assertLess(view_row["DcaBTC"], 2.0)
@@ -817,6 +851,28 @@ class TestPortfolioHelpers(unittest.TestCase):
         self.assertEqual(len(set(periods)), len(monthly_prices))
         for date, price in monthly_prices.items():
             self.assertEqual(price, price_df.loc[date, "CloseDisplay"])
+
+    def test_backtest_trades_whole_months_only(self):
+        settings = PortfolioSettings(
+            btc_amount=1.0, monthly_buy_amount=0.0, forecast_unit="Month", forecast_horizon=12
+        )
+        for last_day, expected_rows in (("2026-09-13", 25), ("2026-09-30", 24)):
+            with self.subTest(last_day=last_day):
+                price_df = build_daily_powerlaw_prices(
+                    "2020-01-01", last_day, pd.Timestamp("2016-01-01")
+                )
+                result = build_portfolio_real_data_backtest(
+                    price_df, settings, "USD", years=2, sell_mom_change_pct=100.0
+                )
+
+                withdrawals = result.backtest_df["MonthlyWithdrawal"]
+                self.assertEqual(len(withdrawals), expected_rows)
+                self.assertEqual(int((withdrawals > 0.0).sum()), 24)
+                self.assertAlmostEqual(
+                    result.hold_last_value, float(price_df["CloseDisplay"].iloc[-1])
+                )
+                if expected_rows == 25:
+                    self.assertEqual(withdrawals.iloc[-1], 0.0)
 
     def test_build_causal_pension_growth_ignores_prices_from_after_each_date(self):
         """The defining property: a month's sale must not move when later prices arrive."""
