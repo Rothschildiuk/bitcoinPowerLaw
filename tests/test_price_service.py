@@ -421,8 +421,22 @@ class TestPriceService(unittest.TestCase):
 
         self.assertEqual(eur_usd.index.tolist(), dates.tolist())
 
+    @patch(
+        "services.price_service._safe_download_btc_tail_from_coincap",
+        return_value=pd.Series(dtype=float),
+    )
+    @patch(
+        "services.price_service._safe_download_btc_tail_from_coingecko",
+        return_value=pd.Series(dtype=float),
+    )
+    @patch(
+        "services.price_service._safe_download_close_series",
+        return_value=pd.Series(dtype=float),
+    )
     @patch("services.price_service.pd.read_csv")
-    def test_load_prepared_price_data_live_source_bypasses_valid_snapshot(self, mock_read_csv):
+    def test_load_prepared_price_data_live_source_bypasses_valid_snapshot(
+        self, mock_read_csv, _mock_safe_download, _mock_cg_tail, _mock_cc_tail
+    ):
         price_service.load_prepared_price_data.clear()
         snapshot_df = self._make_valid_prepared_price_snapshot()
         price_service.write_snapshot_dataframe("prepared_price_data", snapshot_df)
@@ -435,7 +449,6 @@ class TestPriceService(unittest.TestCase):
 
         result = price_service.load_prepared_price_data(
             price_history_url="unused.csv",
-            stale_after_days=None,
             source="live",
         )
 
@@ -469,12 +482,12 @@ class TestPriceService(unittest.TestCase):
             "full live loader should not run when snapshot is valid"
         )
 
-        result = price_service.load_prepared_price_data(stale_after_days=0, source="auto")
+        result = price_service.load_prepared_price_data(source="auto")
 
         self.assertEqual(result.index.max(), pd.Timestamp("2020-01-03"))
         self.assertEqual(float(result.loc[pd.Timestamp("2020-01-02"), "Close"]), 7100.0)
         self.assertEqual(float(result.loc[pd.Timestamp("2020-01-03"), "Close"]), 7200.0)
-        self.assertEqual(mock_safe_download.call_args[0], ("BTC-USD", "2020-01-03"))
+        self.assertEqual(mock_safe_download.call_args[0], ("BTC-USD", "2019-01-02"))
 
     @patch("services.price_service._load_source_adapter")
     @patch("services.price_service._safe_download_btc_tail_from_coincap")
@@ -497,10 +510,41 @@ class TestPriceService(unittest.TestCase):
             "full live loader should not run when snapshot is valid"
         )
 
-        result = price_service.load_prepared_price_data(stale_after_days=0, source="auto")
+        result = price_service.load_prepared_price_data(source="auto")
 
         self.assertEqual(result.index.max(), pd.Timestamp("2020-01-02"))
         self.assertEqual(float(result.loc[pd.Timestamp("2020-01-02"), "Close"]), 7100.0)
+
+    @patch("services.price_service._safe_download_btc_tail_from_coingecko")
+    @patch("services.price_service._safe_download_close_series")
+    def test_refresh_btc_recent_closes_replaces_mid_day_prices(self, mock_yahoo, mock_cg_tail):
+        stored = pd.DataFrame(
+            {"Close": [7000.0, 7100.0]}, index=pd.to_datetime(["2020-01-01", "2020-01-02"])
+        )
+        dates = pd.to_datetime(["2020-01-02", "2020-01-03"])
+
+        mock_yahoo.return_value = pd.Series([7150.0, 7200.0], index=dates)
+        result = price_service._refresh_btc_recent_closes(stored)
+        self.assertListEqual(result["Close"].tolist(), [7000.0, 7150.0, 7200.0])
+        mock_cg_tail.assert_not_called()
+
+        # The fallbacks publish no daily close, so a stored price is left alone.
+        mock_yahoo.return_value = pd.Series(dtype=float)
+        mock_cg_tail.return_value = pd.Series([1.0, 7200.0], index=dates)
+        result = price_service._refresh_btc_recent_closes(stored)
+        self.assertListEqual(result["Close"].tolist(), [7000.0, 7100.0, 7200.0])
+
+    @patch("services.price_service.time.sleep")
+    @patch("services.price_service.pd.read_csv")
+    def test_read_csv_with_retry_waits_out_short_outages(self, mock_read_csv, mock_sleep):
+        frame = pd.DataFrame({"Value": [1.0]})
+        mock_read_csv.side_effect = [OSError("503"), OSError("502"), frame]
+        self.assertIs(price_service._read_csv_with_retry("unused.csv"), frame)
+        self.assertEqual([call.args[0] for call in mock_sleep.call_args_list], [5.0, 10.0])
+
+        mock_read_csv.side_effect = OSError("503")
+        with self.assertRaises(OSError):
+            price_service._read_csv_with_retry("unused.csv")
 
     def test_extract_close_series_uses_first_close_column_for_multiindex_like_shape(self):
         index = pd.to_datetime(["2024-01-01", "2024-01-02"])
@@ -1070,7 +1114,6 @@ class TestPriceService(unittest.TestCase):
 
         result = price_service.load_prepared_price_data(
             price_history_url="unused.csv",
-            stale_after_days=0,
         )
 
         self.assertIn(pd.Timestamp("2020-01-03"), result.index)
@@ -1102,7 +1145,6 @@ class TestPriceService(unittest.TestCase):
 
         result = price_service.load_prepared_price_data(
             price_history_url="unused.csv",
-            stale_after_days=0,
         )
 
         self.assertIn(pd.Timestamp("2020-01-03"), result.index)
@@ -1132,7 +1174,6 @@ class TestPriceService(unittest.TestCase):
 
         result = price_service.load_prepared_price_data(
             price_history_url="unused.csv",
-            stale_after_days=0,
         )
 
         self.assertIn(pd.Timestamp("2020-01-03"), result.index)

@@ -73,6 +73,8 @@ COINGECKO_BTC_SPOT_URL = (
     "?ids=bitcoin&vs_currencies=usd,eur,chf,uah,xau,xag&include_last_updated_at=true"
 )
 LIVE_SPOT_REFRESH_SECONDS = 60
+# The newest stored closes were taken mid-day, so each refresh re-reads this many days.
+BTC_CLOSE_REFRESH_WINDOW_DAYS = 365
 # CoinGecko quotes BTC directly in these units, so the live point needs no stale FX rate.
 LIVE_SPOT_QUOTE_CODES = {
     CURRENCY_DOLLAR: "usd",
@@ -551,33 +553,35 @@ def _validate_prepared_usdt_supply_data(data_df):
     )
 
 
-def _append_btc_live_tail(base_df, *, stale_after_days):
+def _refresh_btc_recent_closes(base_df):
+    """Re-read the recent closes and append the days the frame does not have yet.
+
+    A row stored while its day was still running holds a mid-day price, so appending only
+    newer days would keep that price for good. Yahoo's daily closes replace stored values;
+    the fallback APIs do not publish a daily close, so they only fill in missing days.
+    """
     if base_df is None or base_df.empty:
         return base_df
 
     full_df = base_df.copy()
     full_df.index = pd.to_datetime(full_df.index)
     full_df = full_df.sort_index()
-    if stale_after_days is None:
+
+    latest_date = full_df.index.max()
+    refresh_start = latest_date - pd.Timedelta(days=BTC_CLOSE_REFRESH_WINDOW_DAYS)
+    recent_closes = _safe_download_close_series("BTC-USD", refresh_start.strftime("%Y-%m-%d"))
+    if recent_closes.empty:
+        tail_start = (latest_date + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+        recent_closes = _safe_download_btc_tail_from_coingecko(tail_start)
+        if recent_closes.empty:
+            recent_closes = _safe_download_btc_tail_from_coincap(tail_start)
+        recent_closes = recent_closes[~recent_closes.index.isin(full_df.index)]
+    if recent_closes.empty:
         return full_df
 
-    latest_base_date = full_df.index.max()
-    today = pd.Timestamp.utcnow().tz_localize(None).normalize()
-    if (today - latest_base_date.normalize()).days <= int(stale_after_days):
-        return full_df
-
-    tail_start = (latest_base_date + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-    btc_tail = _safe_download_close_series("BTC-USD", tail_start)
-    if btc_tail.empty:
-        btc_tail = _safe_download_btc_tail_from_coingecko(tail_start)
-    if btc_tail.empty:
-        btc_tail = _safe_download_btc_tail_from_coincap(tail_start)
-    if btc_tail.empty:
-        return full_df
-
-    tail_df = btc_tail.to_frame(name="Close")
-    tail_df.index.name = "Date"
-    full_df = pd.concat([full_df[["Close"]], tail_df], axis=0)
+    recent_df = recent_closes.to_frame(name="Close")
+    recent_df.index.name = "Date"
+    full_df = pd.concat([full_df[["Close"]], recent_df], axis=0)
     full_df = full_df[~full_df.index.duplicated(keep="last")].sort_index()
     return full_df
 
@@ -628,6 +632,17 @@ def _normalize_chart_csv(data_df, value_column_name):
     return prepared_df
 
 
+def _read_csv_with_retry(source_url, *, retries=4, initial_backoff_seconds=5.0, **read_csv_kwargs):
+    """pd.read_csv that waits out short outages (Blockchain.com often answers 502/503)."""
+    for attempt in range(retries):
+        try:
+            return pd.read_csv(source_url, **read_csv_kwargs)
+        except Exception:
+            if attempt == retries - 1:
+                raise
+            time.sleep(initial_backoff_seconds * 2**attempt)
+
+
 def _build_normalized_csv_adapter(
     cache_key,
     source_url,
@@ -640,7 +655,7 @@ def _build_normalized_csv_adapter(
 ):
     def fetch_frame():
         prepared_df = _normalize_chart_csv(
-            pd.read_csv(source_url, **(read_csv_kwargs or {})),
+            _read_csv_with_retry(source_url, **(read_csv_kwargs or {})),
             value_column_name,
         )
         if callable(postprocess_fn):
@@ -1377,9 +1392,7 @@ def build_prepared_bitcoin_market_cap_data(price_df, supply_df):
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def load_prepared_price_data(
-    price_history_url=BTC_HISTORY_CSV_URL, stale_after_days=0, source="auto"
-):
+def load_prepared_price_data(price_history_url=BTC_HISTORY_CSV_URL, source="auto"):
     def fetch_price_data():
         full_df = pd.read_csv(price_history_url)
         full_df["Date"] = pd.to_datetime(full_df["Date"])
@@ -1387,7 +1400,7 @@ def load_prepared_price_data(
         full_df = full_df.rename(columns={"Price": "Close"})
         full_df["Close"] = pd.to_numeric(full_df["Close"], errors="coerce")
         full_df = full_df.dropna(subset=["Close"]).sort_index()
-        full_df = _append_btc_live_tail(full_df, stale_after_days=stale_after_days)
+        full_df = _refresh_btc_recent_closes(full_df)
         full_df = full_df[full_df["Close"] > 0]
         full_df["AbsDays"] = (full_df.index - GENESIS_DATE).days
         full_df["LogClose"] = np.log10(full_df["Close"])
@@ -1396,10 +1409,7 @@ def load_prepared_price_data(
     if source == "auto":
         snapshot_df = _read_snapshot_dataframe("prepared_price_data")
         if snapshot_df is not None and _validate_prepared_price_data(snapshot_df):
-            merged_df = _append_btc_live_tail(
-                snapshot_df[["Close"]].copy(),
-                stale_after_days=stale_after_days,
-            )
+            merged_df = _refresh_btc_recent_closes(snapshot_df[["Close"]].copy())
             merged_df = merged_df[merged_df["Close"] > 0]
             merged_df["AbsDays"] = (merged_df.index - GENESIS_DATE).days
             merged_df["LogClose"] = np.log10(merged_df["Close"])
