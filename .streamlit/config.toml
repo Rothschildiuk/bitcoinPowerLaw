@@ -1,0 +1,15 @@
+# Colors for Streamlit's own widgets and tables, matching ui/theme.py. Without them the app
+# inherits Streamlit's default palette, which changes between releases.
+[theme]
+base = "dark"
+primaryColor = "#cf4250"
+backgroundColor = "#0e1117"
+secondaryBackgroundColor = "#1b2130"
+textColor = "#d1d4dc"
+borderColor = "#2d323e"
+dataframeBorderColor = "#2d323e"
+dataframeHeaderBackgroundColor = "#1e222d"
+
+[theme.sidebar]
+backgroundColor = "#161a25"
+secondaryBackgroundColor = "#1e2536"

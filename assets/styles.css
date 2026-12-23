@@ -426,6 +426,11 @@ footer {visibility: hidden; display: none;}
     row-gap: 0 !important;
 }
 
+/* The theme border is tuned for cards and tables; empty radio circles need more contrast. */
+[data-testid="stRadioOption"]:not([data-selected="true"]) > div > div:first-child {
+    border-color: #6b7589;
+}
+
 div[data-testid="stSidebar"] .stRadio div[role="radiogroup"],
 div[data-testId="stSidebar"] .stRadio div[role="radiogroup"] {
     gap: 8px;

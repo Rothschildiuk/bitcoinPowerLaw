@@ -18,7 +18,8 @@ __pycache__/
 .vscode/
 
 # Streamlit cache/settings
-.streamlit/
+.streamlit/*
+!.streamlit/config.toml
 .home/
 .codex/
 node_modules/
