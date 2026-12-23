@@ -1526,4 +1526,6 @@ render_model_kpis(
     historical_powerlaw_fair=historical_powerlaw_fair,
     historical_powerlaw_sigma_offsets=historical_powerlaw_sigma_offsets,
     use_historical_powerlaw=show_historical_powerlaw,
+    monthly_growth_note=("per 1 BTC" if active_model.supports_currency_selector else "per month"),
+    r2_label="R² (90D MA)" if powerlaw_series == POWERLAW_SERIES_BITCOIN_VOLATILITY else "R²",
 )

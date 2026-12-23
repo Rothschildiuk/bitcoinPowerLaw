@@ -53,7 +53,17 @@ def format_fair_value_label(data_date):
 
 
 def _format_money(value, currency_prefix, currency_suffix, currency_decimals):
-    return f"{currency_prefix}{value:,.{currency_decimals}f}{currency_suffix}"
+    amount = f"{abs(value):,.{currency_decimals}f}"
+    is_negative = value < 0.0 and any(digit in amount for digit in "123456789")
+    return f"{'-' if is_negative else ''}{currency_prefix}{amount}{currency_suffix}"
+
+
+def _resolve_growth_decimals(value, currency_decimals, max_decimals=4):
+    """Add decimals until a small monthly change stops rounding to zero."""
+    decimals = int(currency_decimals)
+    while decimals < max_decimals and value and round(abs(value), decimals) == 0.0:
+        decimals += 1
+    return decimals
 
 
 def _calculate_return_to_model_pct(current_value, model_value):
@@ -428,13 +438,11 @@ def calculate_negative_two_sigma_monthly_growth(
 
     first_date = pd.Timestamp(valid_dates.min()).normalize()
     first_abs_day = float(valid_abs_days[0])
-    # One average month centred on today, the same span the pension estimate uses.
-    today_days = first_abs_day + float((today_date - first_date).days)
-    start_days = today_days - AVERAGE_MONTH_DAYS / 2.0
-    end_days = today_days + AVERAGE_MONTH_DAYS / 2.0
+    # The average month ahead of today, the same span the pension estimate uses.
+    start_days = first_abs_day + float((today_date - first_date).days)
+    end_days = start_days + AVERAGE_MONTH_DAYS
     if not np.isfinite(start_days) or not np.isfinite(end_days) or start_days <= 0.0:
         return 0.0
-    end_days = max(end_days, start_days + 1.0)
 
     current_band_value, _, _ = evaluate_powerlaw_values(
         np.array([np.log10(start_days)]),
@@ -454,7 +462,8 @@ def calculate_negative_two_sigma_monthly_growth(
     monthly_growth = next_month_band_value - current_band_value
     if not np.isfinite(monthly_growth):
         return 0.0
-    return max(0.0, float(monthly_growth))
+    # Negative for a declining line, such as volatility.
+    return float(monthly_growth)
 
 
 def _resolve_display_conversion_rate(df_display):
@@ -574,6 +583,8 @@ def render_model_kpis(
     historical_powerlaw_fair=None,
     historical_powerlaw_sigma_offsets=None,
     use_historical_powerlaw=False,
+    monthly_growth_note="per 1 BTC",
+    r2_label="R²",
     **_removed_options,
 ):
     l_p, l_f = df_display["Close"].iloc[-1], df_display["Fair"].iloc[-1]
@@ -630,7 +641,7 @@ def render_model_kpis(
             f"<span style='color:#38bdf8;'>B = {b_active:.3f}</span>"
             "</span>"
         ),
-        f"R² = {current_r2 * 100:.4f}%",
+        f"{r2_label} = {current_r2 * 100:.4f}%",
         "#0ecb81",
     )
     _kpi_card(
@@ -654,9 +665,9 @@ def render_model_kpis(
             monthly_growth_display,
             currency_prefix,
             currency_suffix,
-            currency_decimals,
+            _resolve_growth_decimals(monthly_growth_display, currency_decimals),
         ),
-        "per 1 BTC",
+        monthly_growth_note,
         "#f0b90b",
         tooltip=SIGMA_PERCENTILE_NOTE,
     )

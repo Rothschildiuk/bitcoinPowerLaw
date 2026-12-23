@@ -95,6 +95,9 @@ FAST_REFRESH_SECONDS = 3600
 SLOW_REFRESH_SECONDS = 6 * 3600
 REFERENCE_REFRESH_SECONDS = 12 * 3600
 REFERENCE_REFRESH_WINDOW_DAYS = 30
+# Stocks are refetched in full: a split rescales every earlier close, so a partial refresh
+# would leave the older rows on the pre-split scale.
+STOCK_HISTORY_START_DATE = "2010-01-01"
 REFERENCE_REFRESH_MAX_LOOKBACK_DAYS = 370
 REFERENCE_SERIES_COLUMNS = (
     "EURUSD",
@@ -746,7 +749,10 @@ def _fetch_fred_series(source_url, value_column_name):
 def _safe_download_close_series(symbol, start_date):
     try:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            downloaded_df = yf.download(symbol, start=start_date, progress=False, threads=False)
+            # Actual traded closes: split-adjusted, but not marked down for later dividends.
+            downloaded_df = yf.download(
+                symbol, start=start_date, progress=False, threads=False, auto_adjust=False
+            )
     except Exception:
         return pd.Series(dtype=float)
     return _extract_close_series(downloaded_df)
@@ -920,12 +926,12 @@ def fetch_reference_series_frame(start_date):
     fred_df = fetch_fred_reference_frame(start_date)
     sp500 = _safe_download_close_series("^GSPC", start_date)
     ndaq = _safe_download_close_series("^IXIC", start_date)
-    nvda = _safe_download_close_series("NVDA", start_date)
-    aapl = _safe_download_close_series("AAPL", start_date)
-    msft = _safe_download_close_series("MSFT", start_date)
-    amzn = _safe_download_close_series("AMZN", start_date)
-    googl = _safe_download_close_series("GOOGL", start_date)
-    ko = _safe_download_close_series("KO", start_date)
+    nvda = _safe_download_close_series("NVDA", STOCK_HISTORY_START_DATE)
+    aapl = _safe_download_close_series("AAPL", STOCK_HISTORY_START_DATE)
+    msft = _safe_download_close_series("MSFT", STOCK_HISTORY_START_DATE)
+    amzn = _safe_download_close_series("AMZN", STOCK_HISTORY_START_DATE)
+    googl = _safe_download_close_series("GOOGL", STOCK_HISTORY_START_DATE)
+    ko = _safe_download_close_series("KO", STOCK_HISTORY_START_DATE)
 
     return pd.concat(
         [
@@ -1266,7 +1272,8 @@ def build_currency_close_series(raw_df, selected_currency, source="auto"):
             reference_series.reindex(aligned_index)
             .interpolate("time")
             .ffill()
-            .bfill()
+            # Days before the first quote stay empty: a made-up constant price there would
+            # be fitted as real history.
             .reindex(close_index)
         )
 

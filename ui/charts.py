@@ -561,14 +561,19 @@ def _add_halving_trace(fig, current_gen_date, is_log_time, y_range, *, legendran
     halving_y_values = []
     halving_hover_values = []
     for halving_date in HALVING_DATES:
-        halving_x = (
-            max(1.0, float((halving_date - current_gen_date).days)) if is_log_time else halving_date
-        )
+        days_since_origin = float((halving_date - current_gen_date).days)
+        if days_since_origin < 1.0:
+            # Before this series began: a log axis would pin the line to its first day.
+            continue
+        halving_x = days_since_origin if is_log_time else halving_date
         halving_x_values.extend([halving_x, halving_x, None])
         halving_y_values.extend([y_min, y_max, None])
         halving_hover_values.extend(
             [halving_date.strftime("%d.%m.%Y"), halving_date.strftime("%d.%m.%Y"), None]
         )
+
+    if not halving_x_values:
+        return
 
     fig.add_trace(
         go.Scatter(

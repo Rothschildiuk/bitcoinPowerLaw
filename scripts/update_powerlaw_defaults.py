@@ -241,16 +241,16 @@ def compute_default_updates(source="snapshot"):
             fit_df["LogClose"].values,
             genesis_offset,
         )
-        replacements[a_name] = f"{intercept_a:.3f}"
-        replacements[b_name] = f"{slope_b:.3f}"
+        replacements[a_name] = f"{intercept_a:.6f}"
+        replacements[b_name] = f"{slope_b:.6f}"
         powerlaw_summary_rows.append(
             {
                 "series": series_name,
                 "currency": currency,
                 "a_name": a_name,
-                "a_value": f"{intercept_a:.3f}",
+                "a_value": f"{intercept_a:.6f}",
                 "b_name": b_name,
-                "b_value": f"{slope_b:.3f}",
+                "b_value": f"{slope_b:.6f}",
                 "r2": f"{r2_value:.6f}",
                 "rows": str(len(fit_df)),
             }

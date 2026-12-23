@@ -348,6 +348,36 @@ class TestPriceService(unittest.TestCase):
             start = price_service._resolve_reference_refresh_start(snapshot_df, daily_columns)
         self.assertEqual(start, pd.Timestamp("2023-11-23"))
 
+    @patch("services.price_service.fetch_fred_reference_frame")
+    @patch("services.price_service._safe_download_close_series")
+    def test_reference_fetch_rereads_stocks_in_full(self, mock_download, mock_fred):
+        dates = pd.to_datetime(["2024-01-01"])
+        mock_download.return_value = pd.Series([1.0], index=dates)
+        mock_fred.return_value = pd.DataFrame(
+            {column: [1.0] for column in price_service.FRED_REFERENCE_SERIES_IDS}, index=dates
+        )
+
+        price_service.fetch_reference_series_frame("2023-12-03")
+
+        starts = {call.args[0]: call.args[1] for call in mock_download.call_args_list}
+        self.assertEqual(starts["EURUSD=X"], "2023-12-03")
+        for symbol in ("NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "KO"):
+            self.assertEqual(starts[symbol], price_service.STOCK_HISTORY_START_DATE)
+
+    @patch("services.price_service.load_reference_series")
+    def test_days_before_the_first_quote_are_not_backfilled(self, mock_load_reference_series):
+        columns = price_service.REFERENCE_SERIES_COLUMNS
+        quotes = pd.Series([2000.0, 2500.0], index=pd.to_datetime(["2014-05-06", "2014-05-08"]))
+        mock_load_reference_series.return_value = tuple(
+            quotes if column == "ALUMINUMUSD" else pd.Series(dtype=float) for column in columns
+        )
+        btc = pd.DataFrame({"Close": 5000.0}, index=pd.date_range("2014-05-04", "2014-05-09"))
+
+        result = price_service.build_currency_close_series(btc, "ALUMINUM")
+
+        self.assertTrue(result.iloc[:2].isna().all())
+        self.assertEqual(result.iloc[[2, 4, 5]].tolist(), [2.5, 2.0, 2.0])
+
     def test_merge_reference_frames_prefers_fresh_values_and_keeps_stored_gaps(self):
         dates = pd.to_datetime(["2024-01-01", "2024-01-02"])
         stored = pd.DataFrame({"EURUSD": [1.10, 1.11], "SP500": [4700.0, 4710.0]}, index=dates)

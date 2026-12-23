@@ -6,6 +6,8 @@ import pandas as pd
 from ui.kpi import (
     SIGMA_PERCENTILE_NOTE,
     _calculate_return_to_model_pct,
+    _format_money,
+    _resolve_growth_decimals,
     _kpi_card,
     calculate_current_powerlaw_sigma_level,
     calculate_negative_two_sigma_monthly_growth,
@@ -215,7 +217,7 @@ class TestUIKpi(unittest.TestCase):
 
         self.assertAlmostEqual(sigma_level, 0.25)
 
-    def test_calculate_negative_two_sigma_monthly_growth_uses_centered_today_window(self):
+    def test_calculate_negative_two_sigma_monthly_growth_covers_the_month_ahead(self):
         df_display = pd.DataFrame(
             {"AbsDays": [1000.0]},
             index=pd.to_datetime(["2024-01-16"]),
@@ -229,8 +231,24 @@ class TestUIKpi(unittest.TestCase):
             today="2024-01-16",
         )
 
-        expected_growth = (10**1.6) * ((1015.22**0.5) - (984.78**0.5))
+        expected_growth = (10**1.6) * ((1030.44**0.5) - (1000.0**0.5))
         self.assertTrue(np.isclose(growth, expected_growth))
+
+    def test_calculate_negative_two_sigma_monthly_growth_is_negative_for_a_declining_line(self):
+        df_display = pd.DataFrame({"AbsDays": [1000.0]}, index=pd.to_datetime(["2024-01-16"]))
+
+        growth = calculate_negative_two_sigma_monthly_growth(
+            df_display, a_active=2.0, b_active=-0.5, p2_5=-0.4, today="2024-01-16"
+        )
+
+        self.assertLess(growth, 0.0)
+
+    def test_small_monthly_growth_keeps_its_sign_and_does_not_round_to_zero(self):
+        decimals = _resolve_growth_decimals(-0.00217, 2)
+        self.assertEqual(_format_money(-0.00217, "", "%", decimals), "-0.002%")
+        self.assertEqual(_resolve_growth_decimals(0.42, 2), 2)
+        self.assertEqual(_resolve_growth_decimals(0.0, 2), 2)
+        self.assertEqual(_format_money(-0.001, "$", "", 2), "$0.00")
 
     def test_calculate_negative_two_sigma_monthly_growth_counts_days_from_model_origin(self):
         # A series whose model starts 700 days after genesis is fitted on Days, not AbsDays.
@@ -247,7 +265,7 @@ class TestUIKpi(unittest.TestCase):
             today="2024-01-16",
         )
 
-        expected_growth = (10**1.6) * ((315.22**0.5) - (284.78**0.5))
+        expected_growth = (10**1.6) * ((330.44**0.5) - (300.0**0.5))
         self.assertTrue(np.isclose(growth, expected_growth))
 
     def test_resolve_display_conversion_rate_uses_fair_display_ratio(self):

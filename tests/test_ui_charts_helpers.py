@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
 
 from core.constants import (
     MODE_POWERLAW,
@@ -11,6 +12,7 @@ from core.constants import (
     TIME_LOG,
 )
 from ui.charts import (
+    _add_halving_trace,
     MOBILE_TICK_LABEL_MIN_SPACING,
     _convert_log_offsets_to_sigma_levels,
     _format_sigma_hover_suffixes,
@@ -787,6 +789,13 @@ class TestUIChartsHelpers(unittest.TestCase):
 
         date_hover_trace = next(trace for trace in captured["fig"].data if str(trace.name) == "")
         self.assertEqual(len(date_hover_trace.x), len(model_days))
+
+    def test_halvings_before_the_series_origin_are_not_drawn(self):
+        for is_log_time in (True, False):
+            fig = go.Figure()
+            _add_halving_trace(fig, pd.Timestamp("2018-01-18"), is_log_time, [1.0, 10.0])
+            dates = [value for value in fig.data[0].customdata if value]
+            self.assertEqual(sorted(set(dates)), ["11.05.2020", "20.04.2024"])
 
     def test_powerlaw_halving_lines_are_toggleable_from_legend(self):
         dates = pd.to_datetime(["2020-01-01", "2020-01-02", "2020-01-03"])
