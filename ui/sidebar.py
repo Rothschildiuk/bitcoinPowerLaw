@@ -466,7 +466,7 @@ def _render_bitcoin_network_simulation_controls():
     st.markdown("**Bitcoin network simulation**")
     st.button(
         "Create new simulation",
-        use_container_width=True,
+        width="stretch",
         on_click=create_new_simulation,
     )
     st.markdown("**Resolution (days)**")

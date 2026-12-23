@@ -108,7 +108,7 @@ class TrendComputationResult:
 def resolve_projection_anchor_day(df_index, today=None):
     latest_data_day = pd.Timestamp(df_index.max()).normalize()
     if today is None:
-        today = pd.Timestamp.utcnow().tz_localize(None).normalize()
+        today = pd.Timestamp.now("UTC").tz_localize(None).normalize()
     else:
         today = pd.Timestamp(today)
         if today.tzinfo is not None:

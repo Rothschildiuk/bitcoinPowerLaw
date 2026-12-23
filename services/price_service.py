@@ -225,7 +225,7 @@ def _write_cache_meta(cache_key, *, error_message=None, store_index=None):
     meta_path = _get_cache_meta_path(cache_key)
     payload = {
         "version": LOCAL_CACHE_SCHEMA_VERSION,
-        "checked_at": pd.Timestamp.utcnow().tz_localize(None).isoformat(),
+        "checked_at": pd.Timestamp.now("UTC").tz_localize(None).isoformat(),
     }
     if store_index is not None:
         payload["store_index"] = bool(store_index)
@@ -316,7 +316,7 @@ def _coerce_utc_timestamp(value):
 
 def write_snapshot_refresh_metadata(refreshed_at=None):
     _ensure_snapshot_data_dir()
-    refreshed_timestamp = _coerce_utc_timestamp(refreshed_at or pd.Timestamp.utcnow())
+    refreshed_timestamp = _coerce_utc_timestamp(refreshed_at or pd.Timestamp.now("UTC"))
     if refreshed_timestamp is None:
         return
 
@@ -387,7 +387,7 @@ def _is_cache_refresh_due(cache_key, min_check_interval_seconds):
         return True
 
     age_seconds = (
-        pd.Timestamp.utcnow().tz_localize(None) - checked_ts.tz_localize(None)
+        pd.Timestamp.now("UTC").tz_localize(None) - checked_ts.tz_localize(None)
     ).total_seconds()
     return age_seconds >= float(min_check_interval_seconds)
 
@@ -791,7 +791,7 @@ def _fetch_csv_with_retry(
 
 def _safe_download_btc_tail_from_coingecko(start_date):
     start_ts = int(pd.Timestamp(start_date).timestamp())
-    end_ts = int(pd.Timestamp.utcnow().timestamp())
+    end_ts = int(pd.Timestamp.now("UTC").timestamp())
     url = (
         "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart/range"
         f"?vs_currency=usd&from={start_ts}&to={end_ts}"
@@ -817,7 +817,7 @@ def _safe_download_btc_tail_from_coingecko(start_date):
 
 def _safe_download_btc_tail_from_coincap(start_date):
     start_ms = int(pd.Timestamp(start_date).timestamp() * 1000)
-    end_ms = int(pd.Timestamp.utcnow().timestamp() * 1000)
+    end_ms = int(pd.Timestamp.now("UTC").timestamp() * 1000)
     url = (
         "https://api.coincap.io/v2/assets/bitcoin/history"
         f"?interval=d1&start={start_ms}&end={end_ms}"
@@ -1383,8 +1383,8 @@ def load_prepared_price_data(
     def fetch_price_data():
         full_df = pd.read_csv(price_history_url)
         full_df["Date"] = pd.to_datetime(full_df["Date"])
-        full_df.set_index("Date", inplace=True)
-        full_df.rename(columns={"Price": "Close"}, inplace=True)
+        full_df = full_df.set_index("Date")
+        full_df = full_df.rename(columns={"Price": "Close"})
         full_df["Close"] = pd.to_numeric(full_df["Close"], errors="coerce")
         full_df = full_df.dropna(subset=["Close"]).sort_index()
         full_df = _append_btc_live_tail(full_df, stale_after_days=stale_after_days)
@@ -1588,7 +1588,7 @@ def load_prepared_liquid_btc_data(
                         month_df,
                         pd.DataFrame(
                             {
-                                "Date": [pd.Timestamp.utcnow().tz_localize(None).normalize()],
+                                "Date": [pd.Timestamp.now("UTC").tz_localize(None).normalize()],
                                 "Sats": [current_btc * 1e8],
                                 "Close": [current_btc],
                             }
@@ -1603,7 +1603,7 @@ def load_prepared_liquid_btc_data(
             raise ValueError("Liquid BTC reserve series is empty after normalization.")
 
         last_known_day = prepared_df.index.max().normalize()
-        utc_today = pd.Timestamp.utcnow().tz_localize(None).normalize()
+        utc_today = pd.Timestamp.now("UTC").tz_localize(None).normalize()
         full_daily_index = pd.date_range(
             prepared_df.index.min().normalize(), max(last_known_day, utc_today), freq="D"
         )

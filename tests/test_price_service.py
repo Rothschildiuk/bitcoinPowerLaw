@@ -1298,7 +1298,7 @@ class TestPriceService(unittest.TestCase):
         self, mock_fetch_json
     ):
         price_service.load_prepared_liquid_btc_data.clear()
-        today = pd.Timestamp.utcnow().tz_localize(None).normalize().strftime("%Y-%m-%d")
+        today = pd.Timestamp.now("UTC").tz_localize(None).normalize().strftime("%Y-%m-%d")
         mock_fetch_json.side_effect = [
             [
                 {"date": "2024-01-01", "amount": "100000000"},

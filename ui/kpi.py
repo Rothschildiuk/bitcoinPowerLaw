@@ -419,7 +419,7 @@ def calculate_negative_two_sigma_monthly_growth(
         return 0.0
 
     if today is None:
-        today_date = pd.Timestamp.utcnow().tz_localize(None).normalize()
+        today_date = pd.Timestamp.now("UTC").tz_localize(None).normalize()
     else:
         today_date = pd.Timestamp(today)
         if today_date.tzinfo is not None:
